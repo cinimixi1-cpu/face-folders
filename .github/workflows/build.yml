@@ -1,0 +1,71 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Get face model (FaceNet, runs offline on the phone)
+        run: |
+          set -e
+          mkdir -p app/src/main/assets
+          git clone --depth 1 https://github.com/shubham0204/OnDevice-Face-Recognition-Android /tmp/m1 || true
+          git clone --depth 1 https://github.com/shubham0204/FaceRecognition_With_FaceNet_Android /tmp/m2 || true
+          (cd /tmp/m1 && git lfs pull) || true
+          (cd /tmp/m2 && git lfs pull) || true
+          for f in $(find /tmp/m1 /tmp/m2 -name 'facenet_512.tflite' 2>/dev/null) $(find /tmp/m1 /tmp/m2 -name 'facenet.tflite' 2>/dev/null); do
+            size=$(stat -c%s "$f")
+            magic=$(head -c 8 "$f" | tail -c 4)
+            echo "candidate $f size=$size magic=$magic"
+            if [ "$size" -gt 1000000 ] && [ "$magic" = "TFL3" ]; then
+              cp "$f" app/src/main/assets/face.tflite
+              echo "::notice::Face model: $f ($size bytes)"
+              break
+            fi
+          done
+          if [ ! -s app/src/main/assets/face.tflite ]; then
+            echo "::error::Could not get the face model"
+            exit 1
+          fi
+
+      - name: Build APK
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon 2>&1 | tee build.log
+
+      - name: Show build errors
+        if: failure()
+        run: |
+          grep -E "^e: |error:|What went wrong|Could not|Execution failed|> " build.log | head -30 | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk Wujuh.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: وجوه v${{ github.run_number }}
+          body: "نزّل Wujuh.apk وثبّتو عالتلفون."
+          files: Wujuh.apk
+          make_latest: true
